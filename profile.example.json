@@ -1,0 +1,26 @@
+{
+  "userId": "alice-conservative",
+  "riskLevel": "conservative",
+  "capitalUsd": 5000,
+  "targetAllocation": {
+    "ethPct": 0.4
+  },
+  "_examples": {
+    "balanced_medium_capital": {
+      "userId": "bob-balanced",
+      "riskLevel": "balanced",
+      "capitalUsd": 500,
+      "targetAllocation": { "ethPct": 0.5 }
+    },
+    "aggressive_with_custom_cooldown": {
+      "userId": "carol-aggressive",
+      "riskLevel": "aggressive",
+      "capitalUsd": 10000,
+      "targetAllocation": { "ethPct": 0.7 },
+      "overrides": {
+        "cooldownMinutes": 10,
+        "maxPositionPct": 85
+      }
+    }
+  }
+}

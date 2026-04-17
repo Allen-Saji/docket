@@ -1,0 +1,57 @@
+{
+  "trigger": {
+    "mode": "manual",
+    "intervalSeconds": 60
+  },
+  "tokenPair": {
+    "from": "USDC",
+    "to": "WETH"
+  },
+  "targetAllocation": {
+    "ethPct": 0.5,
+    "usdcPct": 0.5
+  },
+  "marketStructure": {
+    "chainlinkFeedAddress": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70",
+    "windowRounds": 20,
+    "buyZThreshold": -1.5,
+    "sellZThreshold": 1.5,
+    "momentumRounds": 10,
+    "weight": 0.5
+  },
+  "liquidity": {
+    "probeSizesUsdc": [0.1, 0.5, 0.9],
+    "elasticityThreshold": 1.5,
+    "weight": 0.3
+  },
+  "riskManager": {
+    "cooldownSeconds": 300,
+    "cooldownOverrideConfidence": 85,
+    "driftThresholdPct": 3,
+    "minUsdcReserve": 1,
+    "maxPositionPct": 80,
+    "weight": 0.2
+  },
+  "executor": {
+    "consensusThreshold": 60,
+    "maxSlippagePct": 1,
+    "swapPollTimeoutSeconds": 60,
+    "swapPollIntervalSeconds": 2
+  },
+  "_rationales": {
+    "marketStructure.windowRounds": "20 Chainlink rounds is roughly 20 min of data at ~1 round/min cadence. Long enough for meaningful stats, short enough to react.",
+    "marketStructure.buyZThreshold": "-1.5 sigma below rolling mean is a textbook statistical oversold marker (~7% tail of normal distribution).",
+    "marketStructure.sellZThreshold": "+1.5 sigma above rolling mean, symmetric with buy threshold.",
+    "marketStructure.momentumRounds": "10 rounds ~ 10 min momentum direction confirms z-score signal is part of a move, not a mean-reverting blip.",
+    "liquidity.probeSizesUsdc": "Three decades of size (10x, 100x, 1000x). Gives a slippage curve with enough leverage to see elasticity without exotic amounts.",
+    "liquidity.elasticityThreshold": "1.5 means slippage grows 50% faster than linear. Linear book has ratio ~1.0. Above 1.5 signals thin liquidity.",
+    "riskManager.cooldownSeconds": "300s / 5 min is a minimum gap between rebalances. Chainlink updates ~every minute, 5 rounds = meaningful new data before re-acting.",
+    "riskManager.cooldownOverrideConfidence": "Only bypass cooldown on very strong consensus. Prevents emotional churn, allows decisive action.",
+    "riskManager.driftThresholdPct": "Below 3% drift, the round-trip slippage + x402 + gas eats the rebalance gain. Economically justified floor.",
+    "riskManager.minUsdcReserve": "Hard floor. Below 1 USDC we can't cover the x402 calls to run another cycle. Veto everything.",
+    "riskManager.maxPositionPct": "No single asset allowed above 80% of portfolio. Prevents all-in positions regardless of signal strength.",
+    "executor.consensusThreshold": "Don't execute unless weighted consensus confidence is at least 60. Filter weak signals.",
+    "executor.maxSlippagePct": "Abort any swap whose quoted price impact exceeds 1%. Belt and suspenders vs Liquidity Analyst.",
+    "executor.swapPollTimeoutSeconds": "60s is ~30 Base blocks. Beyond this, pipeline is stuck and we abort with clear logs."
+  }
+}
