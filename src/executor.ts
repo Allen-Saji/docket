@@ -1,7 +1,7 @@
 import type { AxiosInstance } from "axios";
 import type { DebateResult, ExecutionTrace, SwapQuote } from "./types.js";
 import type { AgentConfig } from "./config.js";
-import { extractReceipt } from "./x402/receipt.js";
+import { extractReceipt, receiptId } from "./x402/receipt.js";
 import { getSignerClient } from "./wallet.js";
 
 type PipelineTask = {
@@ -10,18 +10,73 @@ type PipelineTask = {
   action_type?: string;
   type?: string;
   status?: string;
-  tx_data?: {
+  short_description?: string;
+  task_description?: string;
+  evm_tx_data?: {
+    chain_id?: string;
     to?: `0x${string}`;
     data?: `0x${string}`;
-    value?: string | bigint;
-    gas?: string | bigint;
+    value?: string;
+    gas?: string;
+    from?: `0x${string}`;
   };
   tx_hash?: string;
+  evm_tx_hash?: string;
 };
 
-async function sleep(ms: number): Promise<void> {
+export type ExecutorEvent =
+  | { kind: "quote_requested"; amountUsd: string }
+  | {
+      kind: "quote_received";
+      priceImpactPct: number;
+      amountOut: string;
+      receiptId: string | null;
+    }
+  | { kind: "swap_submitted"; pipelineId: string; receiptId: string | null }
+  | {
+      kind: "status_polled";
+      tasks: Array<{ type: string; status: string }>;
+      receiptId: string | null;
+    }
+  | {
+      kind: "task_signing";
+      taskType: string;
+      taskId: string;
+      gas: bigint;
+      to: string;
+    }
+  | { kind: "task_broadcast"; taskType: string; taskId: string; txHash: string }
+  | {
+      kind: "task_submitted";
+      taskType: string;
+      taskId: string;
+      receiptId: string | null;
+    }
+  | { kind: "pipeline_completed"; elapsedMs: number; finalTxHash?: string }
+  | { kind: "pipeline_failed"; reason: string };
+
+function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+function deriveStatus(
+  tasks: PipelineTask[],
+): "pending" | "completed" | "failed" {
+  if (tasks.length === 0) return "pending";
+  if (tasks.some((t) => t.status === "failed" || t.status === "error"))
+    return "failed";
+  if (tasks.every((t) => t.status === "success" || t.status === "completed"))
+    return "completed";
+  return "pending";
+}
+
+function taskKind(t: PipelineTask): string {
+  return t.action_type ?? t.type ?? "unknown";
+}
+
+export type ExecuteOptions = {
+  onEvent?: (event: ExecutorEvent) => void;
+};
 
 export async function execute(
   debate: DebateResult,
@@ -29,7 +84,11 @@ export async function execute(
   tokenPair: AgentConfig["tokenPair"],
   elsa: AxiosInstance,
   walletAddress: `0x${string}`,
+  opts: ExecuteOptions = {},
 ): Promise<Partial<ExecutionTrace>> {
+  const emit = opts.onEvent ?? (() => {});
+  const startedAt = Date.now();
+
   if (debate.vetoed) {
     return { error: `vetoed: ${debate.vetoReason ?? "unspecified"}` };
   }
@@ -60,6 +119,7 @@ export async function execute(
 
   try {
     // 1. Final quote at RM-chosen size
+    emit({ kind: "quote_requested", amountUsd: fromAmount });
     const quoteRes = await elsa.post("/api/get_swap_quote", {
       from_chain: "base",
       from_token: fromToken,
@@ -70,7 +130,7 @@ export async function execute(
       slippage: cfg.maxSlippagePct,
     });
     const qr = extractReceipt(quoteRes);
-    if (qr?.transactionHash) receipts.push(qr.transactionHash);
+    if (receiptId(qr)) receipts.push(receiptId(qr)!);
     totalCost += 0.01;
 
     const quoteTasks =
@@ -87,6 +147,13 @@ export async function execute(
       };
     }
     const priceImpact = Number(est.price_impact ?? 0);
+    emit({
+      kind: "quote_received",
+      priceImpactPct: priceImpact,
+      amountOut: String(est.to_amount ?? ""),
+      receiptId: receiptId(qr),
+    });
+
     if (priceImpact > cfg.maxSlippagePct) {
       return {
         error: `price impact ${priceImpact}% exceeds max slippage ${cfg.maxSlippagePct}%`,
@@ -116,7 +183,7 @@ export async function execute(
       dry_run: false,
     });
     const er = extractReceipt(execRes);
-    if (er?.transactionHash) receipts.push(er.transactionHash);
+    if (receiptId(er)) receipts.push(receiptId(er)!);
     totalCost += 0.02;
 
     const pipelineId =
@@ -131,72 +198,116 @@ export async function execute(
       };
     }
 
-    // 3. Poll, sign pending tasks, track swap tx hash
+    emit({
+      kind: "swap_submitted",
+      pipelineId,
+      receiptId: receiptId(er),
+    });
+
+    // 3. Poll, sign pending tasks, track swap tx hash.
     const signerClient = getSignerClient();
     const deadline = Date.now() + cfg.swapPollTimeoutSeconds * 1000;
     const intervalMs = cfg.swapPollIntervalSeconds * 1000;
-    let finalTxHash: string | undefined;
     const signedTaskIds = new Set<string>();
+    const taskHashes = new Map<string, string>();
 
     while (Date.now() < deadline) {
       await sleep(intervalMs);
+
       const statusRes = await elsa.post("/api/get_transaction_status", {
         pipeline_id: pipelineId,
       });
       const sr = extractReceipt(statusRes);
-      if (sr?.transactionHash) receipts.push(sr.transactionHash);
+      if (receiptId(sr)) receipts.push(receiptId(sr)!);
       totalCost += 0.001;
 
-      const pipelineStatus =
-        (statusRes.data.status as string | undefined) ??
-        (statusRes.data.result?.status as string | undefined);
-      const tasks =
-        (statusRes.data.tasks as PipelineTask[] | undefined) ??
-        (statusRes.data.result?.tasks as PipelineTask[] | undefined) ??
-        [];
+      const tasks: PipelineTask[] =
+        (statusRes.data.status as PipelineTask[] | undefined) ?? [];
 
-      if (pipelineStatus === "failed" || pipelineStatus === "error") {
+      emit({
+        kind: "status_polled",
+        tasks: tasks.map((t) => ({
+          type: taskKind(t),
+          status: t.status ?? "unknown",
+        })),
+        receiptId: receiptId(sr),
+      });
+
+      const derived = deriveStatus(tasks);
+
+      if (derived === "failed") {
+        const failed = tasks.find(
+          (t) => t.status === "failed" || t.status === "error",
+        );
+        const reason = failed
+          ? `task ${taskKind(failed)} ${failed.status}`
+          : "pipeline failed";
+        emit({ kind: "pipeline_failed", reason });
         return {
           swapQuote,
-          error: `pipeline ${pipelineStatus}`,
+          error: reason,
           x402Receipts: receipts,
           totalX402CostUsdc: totalCost,
         };
       }
 
-      if (pipelineStatus === "completed" || pipelineStatus === "success") {
+      if (derived === "completed") {
         const swapTx = tasks.find(
-          (t) =>
-            (t.action_type === "swap" || t.type === "swap") && t.tx_hash,
+          (t) => taskKind(t) === "swap",
         );
-        finalTxHash = swapTx?.tx_hash ?? finalTxHash;
-        break;
+        const key = String(swapTx?.task_id ?? swapTx?.id ?? "");
+        const finalHash =
+          taskHashes.get(key) ?? swapTx?.tx_hash ?? swapTx?.evm_tx_hash;
+        emit({
+          kind: "pipeline_completed",
+          elapsedMs: Date.now() - startedAt,
+          finalTxHash: finalHash,
+        });
+        return {
+          swapQuote,
+          txHash: finalHash,
+          x402Receipts: receipts,
+          totalX402CostUsdc: totalCost,
+        };
       }
 
-      const pending = tasks.find(
-        (t) =>
+      const pending = tasks.find((t) => {
+        const k = String(t.task_id ?? t.id ?? "");
+        return (
           t.status === "sign_pending" &&
-          t.tx_data?.to &&
-          t.tx_data?.data &&
-          !signedTaskIds.has(String(t.task_id ?? t.id ?? "")),
-      );
-      if (pending && pending.tx_data?.to && pending.tx_data.data) {
-        const taskKey = String(pending.task_id ?? pending.id ?? "");
-        signedTaskIds.add(taskKey);
-        const txHash = await signerClient.sendTransaction({
-          to: pending.tx_data.to,
-          data: pending.tx_data.data,
-          value: pending.tx_data.value
-            ? BigInt(pending.tx_data.value.toString())
-            : undefined,
-          gas: pending.tx_data.gas
-            ? BigInt(pending.tx_data.gas.toString())
-            : undefined,
+          t.evm_tx_data?.to &&
+          t.evm_tx_data?.data &&
+          !signedTaskIds.has(k)
+        );
+      });
+      if (pending?.evm_tx_data?.to && pending.evm_tx_data.data) {
+        const key = String(pending.task_id ?? pending.id ?? "");
+        const kind = taskKind(pending);
+        signedTaskIds.add(key);
+        const gas = pending.evm_tx_data.gas
+          ? BigInt(pending.evm_tx_data.gas)
+          : 0n;
+        const value = pending.evm_tx_data.value
+          ? BigInt(pending.evm_tx_data.value)
+          : 0n;
+
+        emit({
+          kind: "task_signing",
+          taskType: kind,
+          taskId: key,
+          gas,
+          to: pending.evm_tx_data.to,
         });
 
-        if (pending.action_type === "swap" || pending.type === "swap") {
-          finalTxHash = txHash;
-        }
+        const txHash = await signerClient.sendTransaction({
+          to: pending.evm_tx_data.to,
+          data: pending.evm_tx_data.data,
+          value,
+          gas: gas > 0n ? gas : undefined,
+        });
+
+        emit({ kind: "task_broadcast", taskType: kind, taskId: key, txHash });
+        taskHashes.set(key, txHash);
 
         const submitRes = await elsa.post("/api/submit_transaction_hash", {
           task_id: pending.task_id ?? pending.id,
@@ -204,23 +315,25 @@ export async function execute(
           status: "submitted",
         });
         const smr = extractReceipt(submitRes);
-        if (smr?.transactionHash) receipts.push(smr.transactionHash);
+        if (receiptId(smr)) receipts.push(receiptId(smr)!);
         totalCost += 0.005;
+
+        emit({
+          kind: "task_submitted",
+          taskType: kind,
+          taskId: key,
+          receiptId: receiptId(smr),
+        });
       }
     }
 
-    if (!finalTxHash) {
-      return {
-        swapQuote,
-        error: `timeout after ${cfg.swapPollTimeoutSeconds}s waiting for pipeline`,
-        x402Receipts: receipts,
-        totalX402CostUsdc: totalCost,
-      };
-    }
-
+    emit({
+      kind: "pipeline_failed",
+      reason: `timeout after ${cfg.swapPollTimeoutSeconds}s`,
+    });
     return {
       swapQuote,
-      txHash: finalTxHash,
+      error: `timeout after ${cfg.swapPollTimeoutSeconds}s waiting for pipeline`,
       x402Receipts: receipts,
       totalX402CostUsdc: totalCost,
     };
