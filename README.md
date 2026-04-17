@@ -188,7 +188,18 @@ pnpm demo --force        # bypass consensus threshold, use RM drift direction
 pnpm demo --force --dry  # full verbose preview, no swap
 ```
 
-**Sample output** (abridged, HOLD outcome):
+**Screenshots** from a real run on Base mainnet:
+
+![DOCKET banner, session header, and Market Structure phase with z-score derivation and decision rules](docs/screenshots/demo-banner.png)
+*Opening banner, session header, and Phase 1 — Market Structure Analyst. Derivation block shows the full z-score math. Rules are explicit and the matched branch gets a green arrow. Evaluation line ties the numbers to the verdict.*
+
+![Risk Manager gate checklist with all five gates passing](docs/screenshots/demo-gates.png)
+*Phase 2 — Portfolio Risk Manager. Every gate evaluated individually with a pass mark. Proposed trade size shown as explicit arithmetic: |drift| × total portfolio.*
+
+![Verdict, summary, and plain-English conclusion paragraph](docs/screenshots/demo-conclusion.png)
+*Verdict, x402 summary, and the plain-English conclusion. The last paragraph translates the full cycle back into natural language so a non-developer can read what happened and why.*
+
+**Sample output as text** (abridged, HOLD outcome):
 
 ```
 ═══ PHASE 1 · MARKET STRUCTURE ANALYST ═══
