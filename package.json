@@ -1,0 +1,30 @@
+{
+  "name": "docket",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Docket: three specialist agents debate every rebalance on Base. Pay per decision via x402.",
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "show-profile": "tsx scripts/show-profile.ts",
+    "validate-receipt": "tsx scripts/validate-receipt.ts",
+    "validate-chainlink": "tsx scripts/validate-chainlink.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "axios": "^1.7.0",
+    "chalk": "^5.3.0",
+    "dotenv": "^16.4.5",
+    "viem": "^2.21.0",
+    "x402-axios": "^0.7.2",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
