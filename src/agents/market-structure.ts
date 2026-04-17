@@ -6,7 +6,7 @@ import {
   fetchHistoricalRounds,
 } from "../chainlink.js";
 
-const MIN_SAMPLES = 5;
+const MIN_SAMPLES = 4;
 
 export async function marketStructureAnalyst(
   cfg: AgentConfig["marketStructure"],
@@ -17,7 +17,7 @@ export async function marketStructureAnalyst(
     const latest = await fetchLatestRound(feed, decimals);
     const history = await fetchHistoricalRounds(feed, latest.roundId, decimals, {
       targetCount: cfg.windowRounds,
-      maxScan: cfg.windowRounds * 15,
+      maxScan: cfg.windowRounds * 50,
     });
 
     const sample = [latest, ...history.filter((r) => r.roundId !== latest.roundId)];
